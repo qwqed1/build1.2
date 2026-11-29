@@ -1,5 +1,5 @@
-// Gemini AI Service
-import { geminiAPI } from './api';
+// AI Service (Groq via /api/ai/chat)
+import { aiAPI } from './api';
 
 const SYSTEM_PROMPT = `Ты — умный карьерный консультант для платформы SmartCareer. Твоя задача — помогать студентам и молодым специалистам в поиске работы и развитии карьеры.
 
@@ -140,45 +140,31 @@ export async function sendMessageToGemini(message, userProfile = null, conversat
     contextMessage += formatUserProfile(userProfile)
     contextMessage += formatJobsForContext(relevantJobs)
     
-    // Формируем историю сообщений для API
-    const contents = [
-      {
-        role: 'user',
-        parts: [{ text: contextMessage + '\n\nНачни общение с приветствия, если это первое сообщение.' }]
-      },
-      {
-        role: 'model',
-        parts: [{ text: 'Понял! Я готов помогать с карьерными вопросами.' }]
-      }
-    ]
-    
-    // Добавляем историю разговора
+    // Формируем историю сообщений (OpenAI-формат для Groq)
+    const messages = [{ role: 'system', content: contextMessage }]
+
     conversationHistory.forEach(msg => {
-      contents.push({
-        role: msg.role === 'user' ? 'user' : 'model',
-        parts: [{ text: msg.content }]
+      messages.push({
+        role: msg.role === 'user' ? 'user' : 'assistant',
+        content: msg.content
       })
     })
-    
-    // Добавляем текущее сообщение
-    contents.push({
-      role: 'user',
-      parts: [{ text: message }]
-    })
 
-    const data = await geminiAPI.chat(contents)
+    messages.push({ role: 'user', content: message })
 
-    if (!data.candidates || !data.candidates[0]?.content?.parts?.[0]?.text) {
+    const data = await aiAPI.chat(messages)
+
+    if (!data.message) {
       throw new Error('Пустой ответ от AI')
     }
 
     return {
       success: true,
-      message: data.candidates[0].content.parts[0].text,
+      message: data.message,
       relevantJobs: relevantJobs.slice(0, 3),
     }
   } catch (error) {
-    console.error('Gemini API Error:', error)
+    console.error('AI API Error:', error)
     return {
       success: false,
       message: 'Извините, произошла ошибка при обращении к AI. Попробуйте позже.',

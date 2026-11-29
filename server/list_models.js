@@ -1,4 +1,4 @@
-const GEMINI_API_KEY = 'AIzaSyDzNw4x9XvXCCFTq1c8vWaR39bzOnSK7Ck';
+const GEMINI_API_KEY = process.env.GEMINI_API_KEY;
 const GEMINI_API_URL = 'https://generativelanguage.googleapis.com/v1beta/models';
 
 async function listModels() {

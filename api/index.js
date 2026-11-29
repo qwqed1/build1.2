@@ -24,35 +24,58 @@ app.use('/api/jobs', jobsRoutes);
 app.use('/api/applications', applicationsRoutes);
 app.use('/api/favorites', favoritesRoutes);
 
-// Gemini AI Chat Endpoint
-app.post('/api/gemini/chat', async (req, res) => {
-  try {
-    const { contents, generationConfig } = req.body;
-    const GEMINI_API_KEY = process.env.GEMINI_API_KEY || 'AIzaSyDzNw4x9XvXCCFTq1c8vWaR39bzOnSK7Ck';
-    const GEMINI_API_URL = 'https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent';
+// AI Chat Endpoint (Groq, OpenAI-compatible API)
+const GROQ_API_URL = 'https://api.groq.com/openai/v1/chat/completions';
+const GROQ_MODEL = process.env.GROQ_MODEL || 'llama-3.3-70b-versatile';
 
-    const response = await fetch(GEMINI_API_URL, {
+app.post('/api/ai/chat', async (req, res) => {
+  try {
+    const { messages } = req.body;
+    if (!Array.isArray(messages) || messages.length === 0) {
+      return res.status(400).json({ error: 'Нет сообщений' });
+    }
+
+    if (!process.env.GROQ_API_KEY) {
+      return res.status(503).json({ error: 'AI не настроен: отсутствует GROQ_API_KEY' });
+    }
+
+    // Keep only valid roles/content and cap the history size
+    const clean = messages
+      .filter(m => ['system', 'user', 'assistant'].includes(m.role) && typeof m.content === 'string')
+      .slice(-30)
+      .map(m => ({ role: m.role, content: m.content.slice(0, 8000) }));
+
+    const response = await fetch(GROQ_API_URL, {
       method: 'POST',
       headers: {
         'Content-Type': 'application/json',
-        'X-goog-api-key': GEMINI_API_KEY,
+        Authorization: `Bearer ${process.env.GROQ_API_KEY}`,
       },
-      body: JSON.stringify({ contents, generationConfig }),
+      body: JSON.stringify({
+        model: GROQ_MODEL,
+        messages: clean,
+        temperature: 0.7,
+        max_tokens: 1024,
+      }),
     });
 
+    const data = await response.json().catch(() => ({}));
+
     if (!response.ok) {
-      const errorData = await response.json().catch(() => ({}));
-      console.error('Gemini API Error:', response.status, errorData);
-      return res.status(response.status).json({ 
-        error: errorData.error?.message || 'Ошибка API Gemini',
-        details: errorData 
+      console.error('Groq API Error:', response.status, data);
+      return res.status(response.status).json({
+        error: data.error?.message || 'Ошибка AI сервиса'
       });
     }
 
-    const data = await response.json();
-    res.json(data);
+    const text = data.choices?.[0]?.message?.content;
+    if (!text) {
+      return res.status(502).json({ error: 'Пустой ответ от AI' });
+    }
+
+    res.json({ message: text });
   } catch (error) {
-    console.error('Server Error:', error);
+    console.error('AI Server Error:', error);
     res.status(500).json({ error: 'Внутренняя ошибка сервера при обращении к AI' });
   }
 });

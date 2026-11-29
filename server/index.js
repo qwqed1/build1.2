@@ -33,7 +33,7 @@ app.use('/api/favorites', favoritesRoutes);
 app.post('/api/gemini/chat', async (req, res) => {
   try {
     const { contents, generationConfig } = req.body;
-    const GEMINI_API_KEY = 'AIzaSyDzNw4x9XvXCCFTq1c8vWaR39bzOnSK7Ck';
+    const GEMINI_API_KEY = process.env.GEMINI_API_KEY;
     const GEMINI_API_URL = 'https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent';
 
     const response = await fetch(GEMINI_API_URL, {

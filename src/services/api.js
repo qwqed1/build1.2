@@ -167,12 +167,12 @@ export const favoritesAPI = {
   },
 };
 
-// Gemini API
-export const geminiAPI = {
-  async chat(contents) {
-    return request('/gemini/chat', {
+// AI Chat API (Groq on the backend)
+export const aiAPI = {
+  async chat(messages) {
+    return request('/ai/chat', {
       method: 'POST',
-      body: JSON.stringify({ contents }),
+      body: JSON.stringify({ messages }),
     });
   },
 };
