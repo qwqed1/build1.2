@@ -1,38 +1,33 @@
 const express = require('express');
-const supabase = require('../lib/supabase');
+const { query, one } = require('../lib/db');
 const { authenticateToken, requireRole } = require('../lib/auth');
 
 const router = express.Router();
 
+const THREE_DAYS = 3 * 24 * 60 * 60 * 1000;
+
 // Get favorites
 router.get('/', authenticateToken, requireRole('student'), async (req, res) => {
   try {
-    const { data: favorites, error } = await supabase
-      .from('sc_favorites')
-      .select('id, created_at, sc_jobs(*, sc_companies(name, logo))')
-      .eq('user_id', req.user.id)
-      .order('created_at', { ascending: false });
+    const favorites = await query(
+      `SELECT j.*, f.id AS "favoriteId", f.created_at AS "addedAt",
+              c.name AS company, c.logo AS "companyLogo"
+       FROM sc_favorites f
+       JOIN sc_jobs j ON j.id = f.job_id
+       LEFT JOIN sc_companies c ON c.id = j.company_id
+       WHERE f.user_id = $1
+       ORDER BY f.created_at DESC`,
+      [req.user.id]
+    );
 
-    if (error) throw error;
-
-    const parsed = (favorites || []).map(f => {
-      const job = f.sc_jobs || {};
-      return {
-        favoriteId: f.id,
-        addedAt: f.created_at,
-        ...job,
-        company: job.sc_companies?.name,
-        companyLogo: job.sc_companies?.logo,
-        sc_companies: undefined,
-        requirements: job.requirements || [],
-        benefits: job.benefits || [],
-        skills: job.skills || [],
-        isNew: job.created_at ? (Date.now() - new Date(job.created_at).getTime()) < 3 * 24 * 60 * 60 * 1000 : false,
-        isFeatured: !!job.is_featured
-      };
-    });
-
-    res.json(parsed);
+    res.json(favorites.map(job => ({
+      ...job,
+      requirements: job.requirements || [],
+      benefits: job.benefits || [],
+      skills: job.skills || [],
+      isNew: job.created_at ? (Date.now() - new Date(job.created_at).getTime()) < THREE_DAYS : false,
+      isFeatured: !!job.is_featured
+    })));
   } catch (error) {
     console.error('Get favorites error:', error);
     res.status(500).json({ error: 'Ошибка получения избранного' });
@@ -42,36 +37,22 @@ router.get('/', authenticateToken, requireRole('student'), async (req, res) => {
 // Add to favorites
 router.post('/:jobId', authenticateToken, requireRole('student'), async (req, res) => {
   try {
-    const jobId = req.params.jobId;
+    const jobId = parseInt(req.params.jobId) || 0;
 
-    // Check if job exists
-    const { data: job } = await supabase
-      .from('sc_jobs')
-      .select('id')
-      .eq('id', jobId)
-      .single();
-
+    const job = await one('SELECT id FROM sc_jobs WHERE id = $1', [jobId]);
     if (!job) {
       return res.status(404).json({ error: 'Вакансия не найдена' });
     }
 
-    // Check if already in favorites
-    const { data: existing } = await supabase
-      .from('sc_favorites')
-      .select('id')
-      .eq('user_id', req.user.id)
-      .eq('job_id', jobId)
-      .single();
+    const inserted = await one(
+      `INSERT INTO sc_favorites (user_id, job_id) VALUES ($1, $2)
+       ON CONFLICT (user_id, job_id) DO NOTHING RETURNING id`,
+      [req.user.id, jobId]
+    );
 
-    if (existing) {
+    if (!inserted) {
       return res.status(409).json({ error: 'Вакансия уже в избранном' });
     }
-
-    const { error } = await supabase
-      .from('sc_favorites')
-      .insert({ user_id: req.user.id, job_id: jobId });
-
-    if (error) throw error;
 
     res.status(201).json({ message: 'Добавлено в избранное' });
   } catch (error) {
@@ -83,16 +64,12 @@ router.post('/:jobId', authenticateToken, requireRole('student'), async (req, re
 // Remove from favorites
 router.delete('/:jobId', authenticateToken, requireRole('student'), async (req, res) => {
   try {
-    const { data, error } = await supabase
-      .from('sc_favorites')
-      .delete()
-      .eq('user_id', req.user.id)
-      .eq('job_id', req.params.jobId)
-      .select();
+    const deleted = await query(
+      'DELETE FROM sc_favorites WHERE user_id = $1 AND job_id = $2 RETURNING id',
+      [req.user.id, parseInt(req.params.jobId) || 0]
+    );
 
-    if (error) throw error;
-
-    if (!data || data.length === 0) {
+    if (deleted.length === 0) {
       return res.status(404).json({ error: 'Вакансия не найдена в избранном' });
     }
 
@@ -106,12 +83,10 @@ router.delete('/:jobId', authenticateToken, requireRole('student'), async (req, 
 // Check if job is in favorites
 router.get('/check/:jobId', authenticateToken, async (req, res) => {
   try {
-    const { data: favorite } = await supabase
-      .from('sc_favorites')
-      .select('id')
-      .eq('user_id', req.user.id)
-      .eq('job_id', req.params.jobId)
-      .single();
+    const favorite = await one(
+      'SELECT id FROM sc_favorites WHERE user_id = $1 AND job_id = $2',
+      [req.user.id, parseInt(req.params.jobId) || 0]
+    );
 
     res.json({ isFavorite: !!favorite });
   } catch (error) {

@@ -1,5 +1,5 @@
 const express = require('express');
-const supabase = require('../lib/supabase');
+const { query, one } = require('../lib/db');
 const { authenticateToken, requireRole } = require('../lib/auth');
 
 const router = express.Router();
@@ -7,27 +7,18 @@ const router = express.Router();
 // Get my applications (student)
 router.get('/', authenticateToken, requireRole('student'), async (req, res) => {
   try {
-    const { data: applications, error } = await supabase
-      .from('sc_applications')
-      .select('*, sc_jobs(title, salary, location, type, format, company_id, sc_companies(name, logo))')
-      .eq('user_id', req.user.id)
-      .order('created_at', { ascending: false });
+    const applications = await query(
+      `SELECT a.*, j.title, j.salary, j.location, j.type, j.format, j.company_id,
+              c.name AS company, c.logo AS "companyLogo"
+       FROM sc_applications a
+       LEFT JOIN sc_jobs j ON j.id = a.job_id
+       LEFT JOIN sc_companies c ON c.id = j.company_id
+       WHERE a.user_id = $1
+       ORDER BY a.created_at DESC`,
+      [req.user.id]
+    );
 
-    if (error) throw error;
-
-    const parsed = (applications || []).map(a => ({
-      ...a,
-      title: a.sc_jobs?.title,
-      salary: a.sc_jobs?.salary,
-      location: a.sc_jobs?.location,
-      type: a.sc_jobs?.type,
-      format: a.sc_jobs?.format,
-      company: a.sc_jobs?.sc_companies?.name,
-      companyLogo: a.sc_jobs?.sc_companies?.logo,
-      sc_jobs: undefined
-    }));
-
-    res.json(parsed);
+    res.json(applications);
   } catch (error) {
     console.error('Get applications error:', error);
     res.status(500).json({ error: 'Ошибка получения откликов' });
@@ -39,98 +30,28 @@ router.get('/candidates', authenticateToken, requireRole('employer'), async (req
   try {
     const { jobId, status } = req.query;
 
-    // Get company
-    const { data: company } = await supabase
-      .from('sc_companies')
-      .select('id')
-      .eq('user_id', req.user.id)
-      .single();
-
+    const company = await one('SELECT id FROM sc_companies WHERE user_id = $1', [req.user.id]);
     if (!company) return res.json([]);
 
-    let query = supabase
-      .from('sc_applications')
-      .select('*, sc_users(name, email, avatar), sc_student_profiles:sc_users!inner(sc_student_profiles(city, university, skills)), sc_jobs!inner(title, company_id)')
-      .eq('sc_jobs.company_id', company.id)
-      .order('created_at', { ascending: false });
+    const params = [company.id];
+    const where = ['j.company_id = $1'];
+    if (jobId) { params.push(parseInt(jobId) || 0); where.push(`a.job_id = $${params.length}`); }
+    if (status) { params.push(status); where.push(`a.status = $${params.length}`); }
 
-    if (jobId) {
-      query = query.eq('job_id', jobId);
-    }
-    if (status) {
-      query = query.eq('status', status);
-    }
+    const candidates = await query(
+      `SELECT a.*, u.name, u.email, u.avatar,
+              p.city, p.university, COALESCE(p.skills, '[]'::jsonb) AS skills,
+              j.title AS "jobTitle"
+       FROM sc_applications a
+       JOIN sc_jobs j ON j.id = a.job_id
+       JOIN sc_users u ON u.id = a.user_id
+       LEFT JOIN sc_student_profiles p ON p.user_id = a.user_id
+       WHERE ${where.join(' AND ')}
+       ORDER BY a.created_at DESC`,
+      params
+    );
 
-    const { data: candidates, error } = await query;
-
-    if (error) {
-      // Fallback: simpler query without nested joins
-      const { data: apps } = await supabase
-        .from('sc_applications')
-        .select('*')
-        .order('created_at', { ascending: false });
-
-      // Get job ids for this employer
-      const { data: companyJobs } = await supabase
-        .from('sc_jobs')
-        .select('id, title')
-        .eq('company_id', company.id);
-
-      const jobIds = (companyJobs || []).map(j => j.id);
-      const jobMap = {};
-      (companyJobs || []).forEach(j => { jobMap[j.id] = j.title; });
-
-      let filtered = (apps || []).filter(a => jobIds.includes(a.job_id));
-      if (jobId) filtered = filtered.filter(a => a.job_id === parseInt(jobId));
-      if (status) filtered = filtered.filter(a => a.status === status);
-
-      // Enrich with user data
-      const userIds = [...new Set(filtered.map(a => a.user_id))];
-      const enriched = [];
-
-      for (const app of filtered) {
-        const { data: userData } = await supabase
-          .from('sc_users')
-          .select('name, email, avatar')
-          .eq('id', app.user_id)
-          .single();
-
-        const { data: profileData } = await supabase
-          .from('sc_student_profiles')
-          .select('city, university, skills')
-          .eq('user_id', app.user_id)
-          .single();
-
-        enriched.push({
-          ...app,
-          name: userData?.name,
-          email: userData?.email,
-          avatar: userData?.avatar,
-          city: profileData?.city,
-          university: profileData?.university,
-          skills: profileData?.skills || [],
-          jobTitle: jobMap[app.job_id]
-        });
-      }
-
-      return res.json(enriched);
-    }
-
-    const parsed = (candidates || []).map(c => ({
-      ...c,
-      name: c.sc_users?.name,
-      email: c.sc_users?.email,
-      avatar: c.sc_users?.avatar,
-      city: c.sc_student_profiles?.sc_student_profiles?.city,
-      university: c.sc_student_profiles?.sc_student_profiles?.university,
-      skills: c.sc_student_profiles?.sc_student_profiles?.skills || [],
-      jobTitle: c.sc_jobs?.title,
-      sc_users: undefined,
-      sc_student_profiles: undefined,
-      sc_jobs: undefined
-    }));
-
-    res.json(parsed);
+    res.json(candidates);
   } catch (error) {
     console.error('Get candidates error:', error);
     res.status(500).json({ error: 'Ошибка получения кандидатов' });
@@ -142,37 +63,23 @@ router.post('/', authenticateToken, requireRole('student'), async (req, res) => 
   try {
     const { jobId, coverLetter } = req.body;
 
-    // Check if already applied
-    const { data: existing } = await supabase
-      .from('sc_applications')
-      .select('id')
-      .eq('job_id', jobId)
-      .eq('user_id', req.user.id)
-      .single();
-
+    const existing = await one(
+      'SELECT id FROM sc_applications WHERE job_id = $1 AND user_id = $2',
+      [jobId, req.user.id]
+    );
     if (existing) {
       return res.status(409).json({ error: 'Вы уже откликнулись на эту вакансию' });
     }
 
-    // Check if job exists
-    const { data: job } = await supabase
-      .from('sc_jobs')
-      .select('id')
-      .eq('id', jobId)
-      .eq('is_active', true)
-      .single();
-
+    const job = await one('SELECT id FROM sc_jobs WHERE id = $1 AND is_active = true', [jobId]);
     if (!job) {
       return res.status(404).json({ error: 'Вакансия не найдена' });
     }
 
-    const { data: application, error } = await supabase
-      .from('sc_applications')
-      .insert({ job_id: jobId, user_id: req.user.id, cover_letter: coverLetter || null })
-      .select()
-      .single();
-
-    if (error) throw error;
+    const application = await one(
+      `INSERT INTO sc_applications (job_id, user_id, cover_letter) VALUES ($1, $2, $3) RETURNING *`,
+      [jobId, req.user.id, coverLetter || null]
+    );
 
     res.status(201).json(application);
   } catch (error) {
@@ -184,19 +91,14 @@ router.post('/', authenticateToken, requireRole('student'), async (req, res) => 
 // Cancel application
 router.delete('/:id', authenticateToken, requireRole('student'), async (req, res) => {
   try {
-    const { data: application } = await supabase
-      .from('sc_applications')
-      .select('*')
-      .eq('id', req.params.id)
-      .eq('user_id', req.user.id)
-      .single();
+    const deleted = await one(
+      'DELETE FROM sc_applications WHERE id = $1 AND user_id = $2 RETURNING id',
+      [parseInt(req.params.id) || 0, req.user.id]
+    );
 
-    if (!application) {
+    if (!deleted) {
       return res.status(404).json({ error: 'Отклик не найден' });
     }
-
-    const { error } = await supabase.from('sc_applications').delete().eq('id', req.params.id);
-    if (error) throw error;
 
     res.json({ message: 'Отклик отменён' });
   } catch (error) {
@@ -214,37 +116,18 @@ router.put('/:id/status', authenticateToken, requireRole('employer'), async (req
       return res.status(400).json({ error: 'Неверный статус' });
     }
 
-    // Get company
-    const { data: company } = await supabase
-      .from('sc_companies')
-      .select('id')
-      .eq('user_id', req.user.id)
-      .single();
+    // Only update if the application belongs to one of this employer's jobs
+    const updated = await one(
+      `UPDATE sc_applications a SET status = $1, updated_at = now()
+       FROM sc_jobs j, sc_companies c
+       WHERE a.id = $2 AND j.id = a.job_id AND c.id = j.company_id AND c.user_id = $3
+       RETURNING a.*`,
+      [status, parseInt(req.params.id) || 0, req.user.id]
+    );
 
-    if (!company) {
+    if (!updated) {
       return res.status(404).json({ error: 'Отклик не найден' });
     }
-
-    // Verify ownership via job -> company
-    const { data: application } = await supabase
-      .from('sc_applications')
-      .select('*, sc_jobs!inner(company_id)')
-      .eq('id', req.params.id)
-      .eq('sc_jobs.company_id', company.id)
-      .single();
-
-    if (!application) {
-      return res.status(404).json({ error: 'Отклик не найден' });
-    }
-
-    const { data: updated, error } = await supabase
-      .from('sc_applications')
-      .update({ status, updated_at: new Date().toISOString() })
-      .eq('id', req.params.id)
-      .select()
-      .single();
-
-    if (error) throw error;
 
     res.json(updated);
   } catch (error) {

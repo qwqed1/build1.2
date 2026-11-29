@@ -10,7 +10,7 @@
     "preview": "vite preview"
   },
   "dependencies": {
-    "@supabase/supabase-js": "^2.39.0",
+    "@neondatabase/serverless": "^1.2.2",
     "bcryptjs": "^2.4.3",
     "clsx": "^2.1.0",
     "cors": "^2.8.5",

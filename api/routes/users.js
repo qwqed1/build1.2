@@ -1,29 +1,23 @@
 const express = require('express');
 const bcrypt = require('bcryptjs');
-const supabase = require('../lib/supabase');
+const { one, updateRow, getProfile } = require('../lib/db');
 const { authenticateToken } = require('../lib/auth');
 
 const router = express.Router();
 
+async function userWithProfile(userId) {
+  const user = await one('SELECT id, email, name, role, avatar FROM sc_users WHERE id = $1', [userId]);
+  if (!user) return null;
+  const profile = await getProfile(user.id, user.role);
+  return { ...user, profile };
+}
+
 // Get user profile
 router.get('/profile', authenticateToken, async (req, res) => {
   try {
-    const { data: user } = await supabase
-      .from('sc_users')
-      .select('id, email, name, role, avatar')
-      .eq('id', req.user.id)
-      .single();
-
-    let profile = null;
-    if (user.role === 'student') {
-      const { data } = await supabase.from('sc_student_profiles').select('*').eq('user_id', user.id).single();
-      profile = data;
-    } else {
-      const { data } = await supabase.from('sc_companies').select('*').eq('user_id', user.id).single();
-      profile = data;
-    }
-
-    res.json({ ...user, profile });
+    const data = await userWithProfile(req.user.id);
+    if (!data) return res.status(404).json({ error: 'Пользователь не найден' });
+    res.json(data);
   } catch (error) {
     console.error('Get profile error:', error);
     res.status(500).json({ error: 'Ошибка получения профиля' });
@@ -35,32 +29,21 @@ router.put('/profile', authenticateToken, async (req, res) => {
   try {
     const { name, avatar, ...profileData } = req.body;
 
-    // Update user basic info
     const userUpdates = {};
     if (name) userUpdates.name = name;
     if (avatar !== undefined) userUpdates.avatar = avatar;
     if (Object.keys(userUpdates).length > 0) {
       userUpdates.updated_at = new Date().toISOString();
-      await supabase.from('sc_users').update(userUpdates).eq('id', req.user.id);
+      await updateRow('sc_users', userUpdates, 'id', req.user.id);
     }
 
-    // Update profile based on role
     if (req.user.role === 'student') {
-      const { age, city, university, faculty, course, skills, about, phone, telegram } = profileData;
+      const fields = ['age', 'city', 'university', 'faculty', 'course', 'skills', 'about', 'phone', 'telegram'];
       const updates = {};
-      if (age !== undefined) updates.age = age;
-      if (city !== undefined) updates.city = city;
-      if (university !== undefined) updates.university = university;
-      if (faculty !== undefined) updates.faculty = faculty;
-      if (course !== undefined) updates.course = course;
-      if (skills !== undefined) updates.skills = skills;
-      if (about !== undefined) updates.about = about;
-      if (phone !== undefined) updates.phone = phone;
-      if (telegram !== undefined) updates.telegram = telegram;
-
-      if (Object.keys(updates).length > 0) {
-        await supabase.from('sc_student_profiles').update(updates).eq('user_id', req.user.id);
+      for (const f of fields) {
+        if (profileData[f] !== undefined) updates[f] = profileData[f];
       }
+      await updateRow('sc_student_profiles', updates, 'user_id', req.user.id);
     } else {
       const { companyName, description, industry, size, website, location, logo } = profileData;
       const updates = {};
@@ -71,29 +54,10 @@ router.put('/profile', authenticateToken, async (req, res) => {
       if (website !== undefined) updates.website = website;
       if (location !== undefined) updates.location = location;
       if (logo !== undefined) updates.logo = logo;
-
-      if (Object.keys(updates).length > 0) {
-        await supabase.from('sc_companies').update(updates).eq('user_id', req.user.id);
-      }
+      await updateRow('sc_companies', updates, 'user_id', req.user.id);
     }
 
-    // Return updated profile
-    const { data: user } = await supabase
-      .from('sc_users')
-      .select('id, email, name, role, avatar')
-      .eq('id', req.user.id)
-      .single();
-
-    let profile = null;
-    if (user.role === 'student') {
-      const { data } = await supabase.from('sc_student_profiles').select('*').eq('user_id', user.id).single();
-      profile = data;
-    } else {
-      const { data } = await supabase.from('sc_companies').select('*').eq('user_id', user.id).single();
-      profile = data;
-    }
-
-    res.json({ ...user, profile });
+    res.json(await userWithProfile(req.user.id));
   } catch (error) {
     console.error('Update profile error:', error);
     res.status(500).json({ error: 'Ошибка обновления профиля' });
@@ -107,12 +71,7 @@ router.get('/resume', authenticateToken, async (req, res) => {
       return res.status(403).json({ error: 'Только для студентов' });
     }
 
-    const { data: resume } = await supabase
-      .from('sc_resumes')
-      .select('*')
-      .eq('user_id', req.user.id)
-      .single();
-
+    const resume = await one('SELECT * FROM sc_resumes WHERE user_id = $1', [req.user.id]);
     res.json(resume || {});
   } catch (error) {
     console.error('Get resume error:', error);
@@ -127,22 +86,18 @@ router.put('/resume', authenticateToken, async (req, res) => {
       return res.status(403).json({ error: 'Только для студентов' });
     }
 
-    const { title, summary, experience, education, skills, languages } = req.body;
+    const fields = ['title', 'summary', 'experience', 'education', 'skills', 'languages'];
     const updates = { updated_at: new Date().toISOString() };
-    if (title !== undefined) updates.title = title;
-    if (summary !== undefined) updates.summary = summary;
-    if (experience !== undefined) updates.experience = experience;
-    if (education !== undefined) updates.education = education;
-    if (skills !== undefined) updates.skills = skills;
-    if (languages !== undefined) updates.languages = languages;
+    for (const f of fields) {
+      if (req.body[f] !== undefined) updates[f] = req.body[f];
+    }
 
-    await supabase.from('sc_resumes').update(updates).eq('user_id', req.user.id);
-
-    const { data: resume } = await supabase
-      .from('sc_resumes')
-      .select('*')
-      .eq('user_id', req.user.id)
-      .single();
+    let resume = await updateRow('sc_resumes', updates, 'user_id', req.user.id);
+    if (!resume) {
+      // Resume row missing (old account) — create it
+      await one('INSERT INTO sc_resumes (user_id) VALUES ($1) ON CONFLICT (user_id) DO NOTHING', [req.user.id]);
+      resume = await updateRow('sc_resumes', updates, 'user_id', req.user.id);
+    }
 
     res.json(resume);
   } catch (error) {
@@ -156,22 +111,16 @@ router.put('/password', authenticateToken, async (req, res) => {
   try {
     const { currentPassword, newPassword } = req.body;
 
-    const { data: user } = await supabase
-      .from('sc_users')
-      .select('password')
-      .eq('id', req.user.id)
-      .single();
+    const user = await one('SELECT password FROM sc_users WHERE id = $1', [req.user.id]);
+    if (!user) return res.status(404).json({ error: 'Пользователь не найден' });
 
-    const validPassword = await bcrypt.compare(currentPassword, user.password);
+    const validPassword = await bcrypt.compare(currentPassword || '', user.password);
     if (!validPassword) {
       return res.status(400).json({ error: 'Неверный текущий пароль' });
     }
 
     const hashedPassword = await bcrypt.hash(newPassword, 10);
-    await supabase
-      .from('sc_users')
-      .update({ password: hashedPassword, updated_at: new Date().toISOString() })
-      .eq('id', req.user.id);
+    await updateRow('sc_users', { password: hashedPassword, updated_at: new Date().toISOString() }, 'id', req.user.id);
 
     res.json({ message: 'Пароль успешно изменён' });
   } catch (error) {
